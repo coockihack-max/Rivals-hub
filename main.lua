@@ -1,6 +1,6 @@
 -- language: Lua, file: main.lua
 -- target: Delta / Roblox Rivals
--- v22 ULTIMATE: Орбита, Snap-камера, Пентагоновский детект союзников, ESP, Ручной тоггл.
+-- v24 FINAL: ESP, Orbit, Snap-Cam, Auto-Ally Detect. Без ручных списков.
 
 local Players    = game:GetService("Players")
 local RunService = game:GetService("RunService")
@@ -18,7 +18,6 @@ local last_fire  = 0
 local orbit_angle = 0
 local health_conn = nil
 local needs_restore = false
-local ui_btn = nil
 
 local CFG = {
     orbit_radius  = 8,
@@ -28,29 +27,50 @@ local CFG = {
     min_safe_dist = 4,
     fall_y_reset  = 50,
     esp_color     = Color3.fromRGB(255, 30, 30),
-    spawn_radius  = 45,
+    spawn_radius  = 50,
 }
 
-local TEAMMATES = {}
 local permanent_allies = {}
 local confirmed_enemies = {}
 local last_hp = {}
 local ESP_HIGHLIGHTS = {}
 local my_spawn_pos = nil
+local my_team_color = nil
 
 -- ═══════════════════════════════════════════════════════
--- 1. СПАВН И ДЕТЕКТ УРОНА
+-- 1. АВТО-ДЕТЕКТ ЦВЕТА (Сканируем ник и ауру)
 -- ═══════════════════════════════════════════════════════
-local function update_spawn_pos()
+local function get_player_color(plr)
+    if not plr.Character then return nil end
+    local hl = plr.Character:FindFirstChildOfClass("Highlight")
+    if hl then return hl.FillColor end
+    local head = plr.Character:FindFirstChild("Head")
+    if head then
+        local bb = head:FindFirstChildOfClass("BillboardGui")
+        if bb then
+            for _, v in ipairs(bb:GetDescendants()) do
+                if v:IsA("TextLabel") then return v.TextColor3 end
+                if v:IsA("Frame") then return v.BackgroundColor3 end
+            end
+        end
+    end
+    return nil
+end
+
+local function update_spawn_data()
     local char = LocalPlayer.Character
     if char and char:FindFirstChild("HumanoidRootPart") then
         local current_pos = char.HumanoidRootPart.Position
         if not my_spawn_pos or (current_pos - my_spawn_pos).Magnitude > 150 then
             my_spawn_pos = current_pos
+            my_team_color = get_player_color(LocalPlayer)
         end
     end
 end
 
+-- ═══════════════════════════════════════════════════════
+-- 2. ДЕТЕКТ УРОНА
+-- ═══════════════════════════════════════════════════════
 local function attach_hp_listener(plr, char)
     local hum = char and char:FindFirstChildOfClass("Humanoid")
     if not hum then return end
@@ -87,7 +107,7 @@ Players.PlayerRemoving:Connect(function(plr)
 end)
 
 -- ═══════════════════════════════════════════════════════
--- 2. ФИЛЬТР СОЮЗНИКОВ
+-- 3. АВТОМАТИЧЕСКИЙ ФИЛЬТР СВОИХ
 -- ═══════════════════════════════════════════════════════
 local function is_teammate(plr)
     if plr == LocalPlayer then return true end
@@ -97,15 +117,16 @@ local function is_teammate(plr)
         permanent_allies[plr.UserId] = true
         return true
     end
-    for _, name in ipairs(TEAMMATES) do
-        if plr.Name:lower() == name:lower() then
+    if my_team_color and plr.Character then
+        local his_color = get_player_color(plr)
+        if his_color and his_color == my_team_color then
             permanent_allies[plr.UserId] = true
             return true
         end
     end
     if my_spawn_pos and plr.Character and plr.Character:FindFirstChild("HumanoidRootPart") then
-        local dist_to_spawn = (plr.Character.HumanoidRootPart.Position - my_spawn_pos).Magnitude
-        if dist_to_spawn <= CFG.spawn_radius then return true end
+        local dist = (plr.Character.HumanoidRootPart.Position - my_spawn_pos).Magnitude
+        if dist <= CFG.spawn_radius then return true end
     end
     return false
 end
@@ -117,10 +138,10 @@ local function is_alive(plr)
 end
 
 -- ═══════════════════════════════════════════════════════
--- 3. ESP
+-- 4. ESP
 -- ═══════════════════════════════════════════════════════
 local function update_esp()
-    update_spawn_pos()
+    update_spawn_data()
     for _, plr in ipairs(Players:GetPlayers()) do
         if plr ~= LocalPlayer and is_alive(plr) then
             if not is_teammate(plr) then
@@ -154,7 +175,7 @@ task.spawn(function()
 end)
 
 -- ═══════════════════════════════════════════════════════
--- 4. ПОИСК ЦЕЛИ
+-- 5. ПОИСК ЦЕЛИ
 -- ═══════════════════════════════════════════════════════
 local function get_enemy()
     local my_hrp = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
@@ -173,7 +194,7 @@ local function get_enemy()
 end
 
 -- ═══════════════════════════════════════════════════════
--- 5. ЛОББИ И РАУНД
+-- 6. ЛОББИ И РАУНД
 -- ═══════════════════════════════════════════════════════
 local function is_in_lobby()
     local phase = Workspace:GetAttribute("RoundPhase")
@@ -187,7 +208,7 @@ local function is_in_lobby()
 end
 
 -- ═══════════════════════════════════════════════════════
--- 6. ГОДМОУД
+-- 7. ГОДМОУД
 -- ═══════════════════════════════════════════════════════
 local function apply_godmode()
     local char = LocalPlayer.Character
@@ -224,13 +245,11 @@ local function restore_character()
         if part:IsA("BasePart") then part.CanTouch = true end
     end
     local hum = char:FindFirstChildOfClass("Humanoid")
-    if hum then
-        pcall(function() hum.WalkSpeed = 16; hum.JumpPower = 50 end)
-    end
+    if hum then pcall(function() hum.WalkSpeed = 16; hum.JumpPower = 50 end) end
 end
 
 -- ═══════════════════════════════════════════════════════
--- 7. КАМЕРА И ОСНОВНОЙ ЦИКЛ
+-- 8. КАМЕРА И ОСНОВНОЙ ЦИКЛ
 -- ═══════════════════════════════════════════════════════
 RunService.RenderStepped:Connect(function()
     if not is_running then return end
@@ -289,7 +308,7 @@ task.spawn(function()
 end)
 
 -- ═══════════════════════════════════════════════════════
--- 8. UI (Кнопка)
+-- 9. UI
 -- ═══════════════════════════════════════════════════════
 if PlayerGui then
     local old = PlayerGui:FindFirstChild("rivals_btn")
@@ -366,4 +385,4 @@ LocalPlayer.CharacterAdded:Connect(function()
     task.wait(0.5); setup_health_guard()
 end)
 
-print("[rivals] v22 ULTIMATE loaded. Pentagon Filter + ESP active.")
+print("[rivals] v24 AUTODETECT loaded. No manual teammates.")
