@@ -1,6 +1,6 @@
 -- language: Lua, file: main.lua
 -- target: Delta / Roblox Rivals
--- v18 MANUAL: Ручное включение/выключение. В лобби полностью заблокировано. Без лагов.
+-- v22 ULTIMATE: Орбита, Snap-камера, Пентагоновский детект союзников, ESP, Ручной тоггл.
 
 local Players    = game:GetService("Players")
 local RunService = game:GetService("RunService")
@@ -19,7 +19,6 @@ local orbit_angle = 0
 local health_conn = nil
 local needs_restore = false
 local ui_btn = nil
-local ui_status = nil
 
 local CFG = {
     orbit_radius  = 8,
@@ -28,16 +27,30 @@ local CFG = {
     fire_delay    = 0.13,
     min_safe_dist = 4,
     fall_y_reset  = 50,
-    detect_radius = 60, -- Оставляем только для отображения дистанции в UI
+    esp_color     = Color3.fromRGB(255, 30, 30),
+    spawn_radius  = 45,
 }
 
 local TEAMMATES = {}
+local permanent_allies = {}
 local confirmed_enemies = {}
 local last_hp = {}
+local ESP_HIGHLIGHTS = {}
+local my_spawn_pos = nil
 
 -- ═══════════════════════════════════════════════════════
--- 1. ДЕТЕКТ УРОНА И ФРАКЦИЙ (без лагов)
+-- 1. СПАВН И ДЕТЕКТ УРОНА
 -- ═══════════════════════════════════════════════════════
+local function update_spawn_pos()
+    local char = LocalPlayer.Character
+    if char and char:FindFirstChild("HumanoidRootPart") then
+        local current_pos = char.HumanoidRootPart.Position
+        if not my_spawn_pos or (current_pos - my_spawn_pos).Magnitude > 150 then
+            my_spawn_pos = current_pos
+        end
+    end
+end
+
 local function attach_hp_listener(plr, char)
     local hum = char and char:FindFirstChildOfClass("Humanoid")
     if not hum then return end
@@ -47,6 +60,8 @@ local function attach_hp_listener(plr, char)
         if old and new_hp < old then
             confirmed_enemies[plr.UserId] = true
             confirmed_enemies[plr.Name] = true
+            permanent_allies[plr.UserId] = nil
+            permanent_allies[plr.Name] = nil
         end
         last_hp[plr.UserId] = new_hp
     end)
@@ -66,16 +81,32 @@ Players.PlayerAdded:Connect(watch_player)
 Players.PlayerRemoving:Connect(function(plr)
     confirmed_enemies[plr.UserId] = nil
     confirmed_enemies[plr.Name] = nil
+    permanent_allies[plr.UserId] = nil
+    permanent_allies[plr.Name] = nil
     last_hp[plr.UserId] = nil
 end)
 
+-- ═══════════════════════════════════════════════════════
+-- 2. ФИЛЬТР СОЮЗНИКОВ
+-- ═══════════════════════════════════════════════════════
 local function is_teammate(plr)
     if plr == LocalPlayer then return true end
     if confirmed_enemies[plr.UserId] or confirmed_enemies[plr.Name] then return false end
-    for _, name in ipairs(TEAMMATES) do
-        if plr.Name:lower() == name:lower() then return true end
+    if permanent_allies[plr.UserId] or permanent_allies[plr.Name] then return true end
+    if LocalPlayer.Team and plr.Team and LocalPlayer.Team == plr.Team then
+        permanent_allies[plr.UserId] = true
+        return true
     end
-    if LocalPlayer.Team and plr.Team and LocalPlayer.Team == plr.Team then return true end
+    for _, name in ipairs(TEAMMATES) do
+        if plr.Name:lower() == name:lower() then
+            permanent_allies[plr.UserId] = true
+            return true
+        end
+    end
+    if my_spawn_pos and plr.Character and plr.Character:FindFirstChild("HumanoidRootPart") then
+        local dist_to_spawn = (plr.Character.HumanoidRootPart.Position - my_spawn_pos).Magnitude
+        if dist_to_spawn <= CFG.spawn_radius then return true end
+    end
     return false
 end
 
@@ -86,7 +117,44 @@ local function is_alive(plr)
 end
 
 -- ═══════════════════════════════════════════════════════
--- 2. ПОИСК ЦЕЛИ (вызывается только когда is_running == true)
+-- 3. ESP
+-- ═══════════════════════════════════════════════════════
+local function update_esp()
+    update_spawn_pos()
+    for _, plr in ipairs(Players:GetPlayers()) do
+        if plr ~= LocalPlayer and is_alive(plr) then
+            if not is_teammate(plr) then
+                if not ESP_HIGHLIGHTS[plr] or not ESP_HIGHLIGHTS[plr].Parent then
+                    local hl = Instance.new("Highlight")
+                    hl.Name = "rivals_esp"
+                    hl.FillColor = CFG.esp_color
+                    hl.OutlineColor = CFG.esp_color
+                    hl.FillTransparency = 0.5
+                    hl.OutlineTransparency = 0
+                    hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+                    hl.Adornee = plr.Character
+                    hl.Parent = plr.Character
+                    ESP_HIGHLIGHTS[plr] = hl
+                end
+            else
+                if ESP_HIGHLIGHTS[plr] then
+                    ESP_HIGHLIGHTS[plr]:Destroy()
+                    ESP_HIGHLIGHTS[plr] = nil
+                end
+            end
+        end
+    end
+end
+
+task.spawn(function()
+    while true do
+        pcall(update_esp)
+        task.wait(1)
+    end
+end)
+
+-- ═══════════════════════════════════════════════════════
+-- 4. ПОИСК ЦЕЛИ
 -- ═══════════════════════════════════════════════════════
 local function get_enemy()
     local my_hrp = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
@@ -105,7 +173,7 @@ local function get_enemy()
 end
 
 -- ═══════════════════════════════════════════════════════
--- 3. ЛОББИ И РАУНД
+-- 5. ЛОББИ И РАУНД
 -- ═══════════════════════════════════════════════════════
 local function is_in_lobby()
     local phase = Workspace:GetAttribute("RoundPhase")
@@ -115,15 +183,11 @@ local function is_in_lobby()
         if p == "active" or p == "playing" or p == "inprogress" then return false end
         if p == "ended" or p == "gameover" or p == "victory" or p == "defeat" or p == "won" or p == "lost" or p == "win" or p == "lose" then return true end
     end
-    -- Если атрибута нет, проверяем наличие врагов в радиусе
-    for _, plr in ipairs(Players:GetPlayers()) do
-        if not is_teammate(plr) and is_alive(plr) then return false end
-    end
-    return true
+    return false
 end
 
 -- ═══════════════════════════════════════════════════════
--- 4. ГОДМОУД И ЗАЩИТА
+-- 6. ГОДМОУД
 -- ═══════════════════════════════════════════════════════
 local function apply_godmode()
     local char = LocalPlayer.Character
@@ -166,7 +230,7 @@ local function restore_character()
 end
 
 -- ═══════════════════════════════════════════════════════
--- 5. КАМЕРА
+-- 7. КАМЕРА И ОСНОВНОЙ ЦИКЛ
 -- ═══════════════════════════════════════════════════════
 RunService.RenderStepped:Connect(function()
     if not is_running then return end
@@ -179,9 +243,6 @@ RunService.RenderStepped:Connect(function()
     end
 end)
 
--- ═══════════════════════════════════════════════════════
--- 6. ОСНОВНОЙ ЦИКЛ (только если кнопка нажата)
--- ═══════════════════════════════════════════════════════
 task.spawn(function()
     while task.wait(0.05) do
         if not is_running then continue end
@@ -228,7 +289,7 @@ task.spawn(function()
 end)
 
 -- ═══════════════════════════════════════════════════════
--- 7. UI (Ручная кнопка)
+-- 8. UI (Кнопка)
 -- ═══════════════════════════════════════════════════════
 if PlayerGui then
     local old = PlayerGui:FindFirstChild("rivals_btn")
@@ -248,11 +309,9 @@ if PlayerGui then
     btn.TextSize = 15
     btn.Text = "KILL: OFF"
     btn.Parent = gui
-    ui_btn = btn
 
     local c1 = Instance.new("UICorner"); c1.CornerRadius = UDim.new(0, 8); c1.Parent = btn
 
-    -- Обработчик нажатия
     btn.MouseButton1Click:Connect(function()
         if is_in_lobby() then
             btn.Text = "ВЫ В ЛОББИ"
@@ -276,7 +335,6 @@ if PlayerGui then
         end
     end)
 
-    -- Легкий цикл обновления (без поиска врагов, чтобы не лагало)
     task.spawn(function()
         while true do
             task.wait(0.5)
@@ -308,4 +366,4 @@ LocalPlayer.CharacterAdded:Connect(function()
     task.wait(0.5); setup_health_guard()
 end)
 
-print("[rivals] v18 MANUAL loaded. Lag-free.")
+print("[rivals] v22 ULTIMATE loaded. Pentagon Filter + ESP active.")
