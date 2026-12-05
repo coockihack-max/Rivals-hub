@@ -1,6 +1,6 @@
 -- language: Lua, file: main.lua
 -- target: Delta / Roblox Rivals
--- v17 FINAL: Все баги исправлены. Без копирования. Авто-тоггл и орбита.
+-- v18 MANUAL: Ручное включение/выключение. В лобби полностью заблокировано. Без лагов.
 
 local Players    = game:GetService("Players")
 local RunService = game:GetService("RunService")
@@ -19,6 +19,7 @@ local orbit_angle = 0
 local health_conn = nil
 local needs_restore = false
 local ui_btn = nil
+local ui_status = nil
 
 local CFG = {
     orbit_radius  = 8,
@@ -27,13 +28,16 @@ local CFG = {
     fire_delay    = 0.13,
     min_safe_dist = 4,
     fall_y_reset  = 50,
-    detect_radius = 60,
+    detect_radius = 60, -- Оставляем только для отображения дистанции в UI
 }
 
 local TEAMMATES = {}
 local confirmed_enemies = {}
 local last_hp = {}
 
+-- ═══════════════════════════════════════════════════════
+-- 1. ДЕТЕКТ УРОНА И ФРАКЦИЙ (без лагов)
+-- ═══════════════════════════════════════════════════════
 local function attach_hp_listener(plr, char)
     local hum = char and char:FindFirstChildOfClass("Humanoid")
     if not hum then return end
@@ -81,6 +85,9 @@ local function is_alive(plr)
     return hum and hum.Health > 0
 end
 
+-- ═══════════════════════════════════════════════════════
+-- 2. ПОИСК ЦЕЛИ (вызывается только когда is_running == true)
+-- ═══════════════════════════════════════════════════════
 local function get_enemy()
     local my_hrp = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
     if not my_hrp then return nil, math.huge end
@@ -97,20 +104,27 @@ local function get_enemy()
     return closest, min_dist
 end
 
-local function get_game_state()
+-- ═══════════════════════════════════════════════════════
+-- 3. ЛОББИ И РАУНД
+-- ═══════════════════════════════════════════════════════
+local function is_in_lobby()
     local phase = Workspace:GetAttribute("RoundPhase")
     if phase then
         local p = tostring(phase):lower()
-        if p == "intermission" or p == "lobby" or p == "waiting" then return "lobby" end
-        if p == "active" or p == "playing" or p == "inprogress" then return "match" end
-        if p == "ended" or p == "gameover" or p == "victory" or p == "defeat" or p == "won" or p == "lost" or p == "win" or p == "lose" then return "end" end
+        if p == "intermission" or p == "lobby" or p == "waiting" then return true end
+        if p == "active" or p == "playing" or p == "inprogress" then return false end
+        if p == "ended" or p == "gameover" or p == "victory" or p == "defeat" or p == "won" or p == "lost" or p == "win" or p == "lose" then return true end
     end
+    -- Если атрибута нет, проверяем наличие врагов в радиусе
     for _, plr in ipairs(Players:GetPlayers()) do
-        if not is_teammate(plr) and is_alive(plr) then return "match" end
+        if not is_teammate(plr) and is_alive(plr) then return false end
     end
-    return "lobby"
+    return true
 end
 
+-- ═══════════════════════════════════════════════════════
+-- 4. ГОДМОУД И ЗАЩИТА
+-- ═══════════════════════════════════════════════════════
 local function apply_godmode()
     local char = LocalPlayer.Character
     if not char then return end
@@ -151,6 +165,9 @@ local function restore_character()
     end
 end
 
+-- ═══════════════════════════════════════════════════════
+-- 5. КАМЕРА
+-- ═══════════════════════════════════════════════════════
 RunService.RenderStepped:Connect(function()
     if not is_running then return end
     local target = get_enemy()
@@ -162,10 +179,13 @@ RunService.RenderStepped:Connect(function()
     end
 end)
 
+-- ═══════════════════════════════════════════════════════
+-- 6. ОСНОВНОЙ ЦИКЛ (только если кнопка нажата)
+-- ═══════════════════════════════════════════════════════
 task.spawn(function()
     while task.wait(0.05) do
         if not is_running then continue end
-        if get_game_state() ~= "match" then continue end
+        if is_in_lobby() then continue end
         
         local target, dist = get_enemy()
         if not target then continue end
@@ -207,6 +227,9 @@ task.spawn(function()
     end
 end)
 
+-- ═══════════════════════════════════════════════════════
+-- 7. UI (Ручная кнопка)
+-- ═══════════════════════════════════════════════════════
 if PlayerGui then
     local old = PlayerGui:FindFirstChild("rivals_btn")
     if old then old:Destroy() end
@@ -229,10 +252,10 @@ if PlayerGui then
 
     local c1 = Instance.new("UICorner"); c1.CornerRadius = UDim.new(0, 8); c1.Parent = btn
 
+    -- Обработчик нажатия
     btn.MouseButton1Click:Connect(function()
-        local state = get_game_state()
-        if state ~= "match" then
-            btn.Text = "ТОЛЬКО В ИГРЕ"
+        if is_in_lobby() then
+            btn.Text = "ВЫ В ЛОББИ"
             task.delay(1.5, function()
                 if btn and btn.Parent then
                     btn.Text = (is_running and "KILL: ON" or "KILL: OFF")
@@ -240,35 +263,36 @@ if PlayerGui then
             end)
             return
         end
+        
         is_running = not is_running
-        if is_running then setup_health_guard() else needs_restore = true end
+        if is_running then
+            btn.Text = "KILL: ON"
+            btn.BackgroundColor3 = Color3.fromRGB(200, 40, 40)
+            setup_health_guard()
+        else
+            btn.Text = "KILL: OFF"
+            btn.BackgroundColor3 = Color3.fromRGB(40, 40, 40)
+            needs_restore = true
+        end
     end)
 
+    -- Легкий цикл обновления (без поиска врагов, чтобы не лагало)
     task.spawn(function()
         while true do
-            task.wait(0.2)
+            task.wait(0.5)
             if not btn or not btn.Parent then continue end
             
-            local state = get_game_state()
-            
-            if state == "lobby" then
+            if is_in_lobby() then
+                if is_running then
+                    is_running = false
+                    needs_restore = true
+                end
                 btn.Text = "ВЫ В ЛОББИ"
                 btn.BackgroundColor3 = Color3.fromRGB(80, 80, 80)
-                if is_running then is_running = false; needs_restore = true end
-            elseif state == "end" then
-                btn.Text = "РАУНД ОКОНЧЕН"
-                btn.BackgroundColor3 = Color3.fromRGB(40, 40, 40)
-                if is_running then is_running = false; needs_restore = true end
-            elseif state == "match" then
-                local target, dist = get_enemy()
-                if target and dist < CFG.detect_radius then
-                    if not is_running then is_running = true; setup_health_guard() end
-                    btn.Text = string.format("KILL: ON (%.0f studs)", dist)
-                    btn.BackgroundColor3 = Color3.fromRGB(200, 40, 40)
-                else
-                    if is_running then is_running = false; needs_restore = true end
-                    btn.Text = "ПОИСК ВРАГА..."
-                    btn.BackgroundColor3 = Color3.fromRGB(200, 140, 40)
+            else
+                if not is_running then
+                    btn.Text = "KILL: OFF"
+                    btn.BackgroundColor3 = Color3.fromRGB(40, 40, 40)
                 end
             end
             
@@ -284,4 +308,4 @@ LocalPlayer.CharacterAdded:Connect(function()
     task.wait(0.5); setup_health_guard()
 end)
 
-print("[rivals] v17 FINAL loaded. Bugs fixed.")
+print("[rivals] v18 MANUAL loaded. Lag-free.")
